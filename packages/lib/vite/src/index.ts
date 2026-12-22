@@ -11,7 +11,10 @@ import type { Plugin, ResolvedConfig } from "vite";
 import {
   type ChunkFilter,
   type ChunkObfuscator,
+  type HtmlPoisoner,
   type ObfuscateOptions,
+  createHtmlPoisoner,
+  createLimiter,
   createObfuscator,
   resolveOptions,
 } from "@7one/agent-poisoner-core";
@@ -22,27 +25,50 @@ export type {
   ChunkObfuscator,
   CompoundSpec,
   CoreOptions,
+  Direction,
+  GameTarpitOptions,
+  GlyphCipher,
+  HtmlPoisoner,
+  HtmlPoisonOptions,
+  HtmlScannerState,
+  IpiOptions,
+  LimiterState,
+  MazeNode,
+  MazeOptions,
   ObfuscateOptions,
+  PuzzleState,
   ResolvedObfuscateOptions,
   VocabularyFile,
   VocabularySource,
 } from "@7one/agent-poisoner-core";
 export {
   buildDictionary,
+  buildGameTarpitHtml,
+  buildIpiSnippets,
+  buildStaticMaze,
+  createGlyphCipher,
+  createHtmlPoisoner,
+  createLimiter,
   createObfuscator,
   createRandom,
+  createUnwinnablePuzzle,
   DEFAULT_OBFUSCATOR_OPTIONS,
   estimateIdentifierBudget,
   hashString,
+  injectHtmlComments,
   injectRandomComments,
   loadObfuscator,
   loadVocabulary,
   normalizeWord,
   obfuscateCode,
+  poisonHtml,
   resolveOptions,
+  sanitizeHtmlComment,
   sentenceToCamelCase,
+  stepPuzzle,
   toCamelCase,
   toSnakeCase,
+  validPuzzleMoves,
 } from "@7one/agent-poisoner-core";
 export { vocabularyPath } from "@7one/agent-poisoner-vocabulary";
 const PLUGIN_NAME = "@7one/vite-agent-poisoner";
@@ -79,29 +105,6 @@ export function shouldObfuscate(
   return matchesFilter(options.include, fileName) ?? true;
 }
 
-/** Bounded parallelism: obfuscation is CPU heavy and chunks arrive together. */
-function createLimiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
-  let active = 0;
-  const waiting: Array<() => void> = [];
-
-  return async <T>(task: () => Promise<T>): Promise<T> => {
-    if (active >= max) {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      waiting.push(resolve);
-      await promise;
-    }
-
-    active += 1;
-
-    try {
-      return await task();
-    } finally {
-      active -= 1;
-      waiting.shift()?.();
-    }
-  };
-}
-
 /** The plugin. Pass options to set the vocabulary and evasion settings. */
 export function agentPoisoner(options: ObfuscateOptions = {}): Plugin {
   const settings = resolveOptions({
@@ -112,6 +115,7 @@ export function agentPoisoner(options: ObfuscateOptions = {}): Plugin {
   let config: ResolvedConfig | undefined;
   let minifyDisabled = false;
   let core: ChunkObfuscator | undefined;
+  let htmlCore: HtmlPoisoner | undefined;
   let warnSink: (message: string) => void = () => {};
 
   return {
@@ -191,6 +195,47 @@ export function agentPoisoner(options: ObfuscateOptions = {}): Plugin {
         const reason = error instanceof Error ? error.message : String(error);
 
         this.error(`${LOG_PREFIX} ${chunk.fileName}: ${reason}`);
+      }
+    },
+
+    async generateBundle(_outputOptions, bundle) {
+      if (!settings.enabled || !settings.html) {
+        return;
+      }
+
+      htmlCore ??= createHtmlPoisoner({
+        ...options,
+        ...(settings.vocabulary ? { vocabulary: settings.vocabulary } : {}),
+        root: config?.root ?? process.cwd(),
+        onWarn: (message) => this.warn(message),
+      });
+
+      const mazeNodes = await htmlCore.getMazeNodes();
+      const mazeFiles = new Set(mazeNodes.map((node) => node.fileName));
+
+      for (const [fileName, entry] of Object.entries(bundle)) {
+        if (entry.type !== "asset" || !fileName.endsWith(".html") || mazeFiles.has(fileName)) {
+          continue;
+        }
+
+        const source =
+          typeof entry.source === "string"
+            ? entry.source
+            : Buffer.from(entry.source).toString("utf8");
+        const poisoned = await htmlCore.poison(source, fileName);
+
+        entry.source = poisoned;
+        this.info(`${LOG_PREFIX} ${fileName}: ${source.length} -> ${poisoned.length} bytes (HTML)`);
+      }
+
+      for (const node of mazeNodes) {
+        if (!bundle[node.fileName]) {
+          this.emitFile({
+            type: "asset",
+            fileName: node.fileName,
+            source: node.html,
+          });
+        }
       }
     },
   };

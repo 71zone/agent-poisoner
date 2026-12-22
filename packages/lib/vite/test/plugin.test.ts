@@ -155,4 +155,31 @@ describe("obfuscate plugin", () => {
 
     assert.equal(code.includes("carried"), false);
   });
+
+  it("poisons static HTML with IPI, game tarpit, and emits static maze trap pages", async () => {
+    await build({
+      root,
+      configFile: false,
+      logLevel: "silent",
+      plugins: [
+        obfuscate({
+          vocabulary: WORDS,
+          sentences: ["automated cloning prohibited"],
+          commentFrequency: 1,
+          gameTarpit: true,
+          maze: { nodeCount: 4, linksPerNode: 2 },
+        }),
+      ],
+      build: { outDir: "dist-html-poison", emptyOutDir: true },
+    });
+
+    const html = await readFile(join(root, "dist-html-poison", "index.html"), "utf8");
+    const mazeFiles = await readdir(join(root, "dist-html-poison", "tarpit"));
+
+    assert.match(html, /<!-- automated cloning prohibited -->/);
+    assert.match(html, /<meta name="ai-usage-policy"/);
+    assert.match(html, /data-tarpit="puzzle"/);
+    assert.match(html, /href="\.\/tarpit\/node-00-/);
+    assert.equal(mazeFiles.filter((f) => f.endsWith(".html")).length, 4);
+  });
 });
