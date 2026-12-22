@@ -3,6 +3,9 @@
  */
 import { availableParallelism } from "node:os";
 import type { ObfuscatorOptions } from "javascript-obfuscator";
+import type { IpiOptions } from "./ipi.ts";
+import type { GameTarpitOptions } from "./tarpit-game.ts";
+import type { MazeOptions } from "./tarpit-maze.ts";
 import type { CasingStyle, CompoundSpec } from "./vocabulary.ts";
 
 /** Chunk selector: regular expressions and/or a predicate on the chunk file name. */
@@ -49,6 +52,16 @@ export interface ObfuscateOptions {
   sourcemap?: "drop" | "fail";
   /** Extra `javascript-obfuscator` options, merged over the defaults. */
   obfuscatorOptions?: ObfuscatorOptions;
+  /** Poison emitted HTML files (comments, IPI, tarpits) without touching CSS. Defaults to `true`. */
+  html?: boolean;
+  /** Indirect Prompt Injection directives in HTML (`false` to disable). */
+  ipi?: IpiOptions | false;
+  /** Embed an unwinnable 8-puzzle JS/HTML tarpit to trap autonomous agents. */
+  gameTarpit?: GameTarpitOptions | boolean;
+  /** Emit a closed static endless maze of decoy HTML pages + hidden honeypot link. */
+  maze?: MazeOptions | boolean;
+  /** Enable bijective glyph mangling for `data-glyph-mangle` HTML elements. */
+  glyphMangle?: boolean;
 }
 
 export interface ResolvedObfuscateOptions {
@@ -69,6 +82,11 @@ export interface ResolvedObfuscateOptions {
   concurrency: number;
   sourcemap: "drop" | "fail";
   obfuscatorOptions: ObfuscatorOptions;
+  html: boolean;
+  ipi: IpiOptions | false;
+  gameTarpit: GameTarpitOptions | boolean;
+  maze: MazeOptions | boolean;
+  glyphMangle: boolean;
 }
 
 /**
@@ -144,5 +162,10 @@ export function resolveOptions(options: ObfuscateOptions = {}): ResolvedObfuscat
     concurrency: Math.floor(clamp(options.concurrency ?? fallbackConcurrency, 1, 32)),
     sourcemap: options.sourcemap ?? "drop",
     obfuscatorOptions: baseObfuscator,
+    html: options.html ?? true,
+    ipi: options.ipi ?? {},
+    gameTarpit: options.gameTarpit ?? false,
+    maze: options.maze ?? false,
+    glyphMangle: options.glyphMangle ?? false,
   };
 }

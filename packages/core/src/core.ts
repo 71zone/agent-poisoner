@@ -6,9 +6,12 @@ import { isAbsolute, resolve } from "node:path";
 import type { ObfuscatorOptions } from "javascript-obfuscator";
 import { parse as parseYaml } from "yaml";
 import { injectRandomComments } from "./comments.ts";
+import { createGlyphCipher } from "./glyph-mangle.ts";
+import { poisonHtml } from "./html.ts";
 import { obfuscateCode } from "./obfuscator.ts";
 import { type ObfuscateOptions, resolveOptions } from "./options.ts";
 import { createRandom, hashString } from "./random.ts";
+import { buildStaticMaze, type MazeNode } from "./tarpit-maze.ts";
 import { buildDictionary, type CompoundSpec, estimateIdentifierBudget } from "./vocabulary.ts";
 
 /** YAML vocabulary files. JSON and plain word lists have their own readers. */
@@ -160,6 +163,36 @@ function readCompound(value: unknown, path: string): CompoundSpec {
   };
 }
 
+function createVocabularyReader(
+  vocabulary: CoreOptions["vocabulary"],
+  root: string,
+): () => Promise<VocabularyFile> {
+  let cached: Promise<VocabularyFile> | undefined;
+
+  return () => {
+    cached ??= !vocabulary
+      ? Promise.resolve({})
+      : typeof vocabulary === "string"
+        ? loadVocabulary(vocabulary, root)
+        : Promise.resolve({ words: [...vocabulary] });
+
+    return cached;
+  };
+}
+
+function resolveBaseSeed(
+  settings: ReturnType<typeof resolveOptions>,
+  words: readonly string[],
+  compound: CompoundSpec | false,
+  sentences: readonly string[],
+): string | number {
+  return (
+    settings.seed ??
+    settings.obfuscatorOptions.seed ??
+    hashString(`${words.join(",")}|${JSON.stringify(compound)}|${sentences.join(",")}`)
+  );
+}
+
 /**
  * Create an obfuscator bound to one vocabulary and option set.
  */
@@ -167,31 +200,14 @@ export function createObfuscator(options: CoreOptions = {}): ChunkObfuscator {
   const settings = resolveOptions(options);
   const root = options.root ?? process.cwd();
   const dictionaries = new Map<number, string[]>();
-  let vocabularyFile: Promise<VocabularyFile> | undefined;
-
-  const readVocabulary = (): Promise<VocabularyFile> => (vocabularyFile ??= readVocabularySource());
-
-  function readVocabularySource(): Promise<VocabularyFile> {
-    const source = settings.vocabulary;
-
-    if (!source) {
-      return Promise.resolve({});
-    }
-
-    return typeof source === "string"
-      ? loadVocabulary(source, root)
-      : Promise.resolve({ words: [...source] });
-  }
+  const readVocabulary = createVocabularyReader(settings.vocabulary, root);
 
   return async (code, label = "chunk") => {
     const file = await readVocabulary();
     const words = file.words ?? [];
     const compound = settings.compound !== false ? settings.compound : (file.compound ?? false);
     const sentences = [...(file.sentences ?? []), ...(settings.sentences ?? [])];
-    const seed =
-      settings.seed ??
-      settings.obfuscatorOptions.seed ??
-      hashString(`${words.join(",")}|${JSON.stringify(compound)}|${sentences.join(",")}`);
+    const seed = resolveBaseSeed(settings, words, compound, sentences);
     const estimate = estimateIdentifierBudget(code);
     const size = Math.min(settings.maxDictionarySize, Math.max(settings.minDictionarySize, estimate));
 
@@ -239,5 +255,68 @@ export function createObfuscator(options: CoreOptions = {}): ChunkObfuscator {
     }
 
     return obfuscated;
+  };
+}
+
+export interface HtmlPoisoner {
+  poison(html: string, label?: string): Promise<string>;
+  getMazeNodes(): Promise<readonly MazeNode[]>;
+}
+
+/**
+ * Create an HTML poisoner bound to one vocabulary and option set.
+ */
+export function createHtmlPoisoner(options: CoreOptions = {}): HtmlPoisoner {
+  const settings = resolveOptions(options);
+  const root = options.root ?? process.cwd();
+  const readVocabulary = createVocabularyReader(settings.vocabulary, root);
+
+  async function resolveMaze() {
+    if (!settings.maze) {
+      return undefined;
+    }
+
+    const file = await readVocabulary();
+    const words = file.words ?? [];
+    const sentences = [...(file.sentences ?? []), ...(settings.sentences ?? [])];
+    const compound = settings.compound !== false ? settings.compound : (file.compound ?? false);
+    const seed = resolveBaseSeed(settings, words, compound, sentences);
+    const mazeOpts = typeof settings.maze === "object" ? settings.maze : {};
+
+    return buildStaticMaze({
+      words,
+      seed,
+      ...mazeOpts,
+    });
+  }
+
+  return {
+    async poison(html, label = "index.html") {
+      const file = await readVocabulary();
+      const words = file.words ?? [];
+      const sentences = [...(file.sentences ?? []), ...(settings.sentences ?? [])];
+      const compound = settings.compound !== false ? settings.compound : (file.compound ?? false);
+      const seed = resolveBaseSeed(settings, words, compound, sentences);
+      const maze = await resolveMaze();
+
+      return poisonHtml(html, {
+        sentences: settings.injectComments ? sentences : [],
+        commentFrequency: settings.commentFrequency,
+        random: createRandom(`${seed}:html:${label}`),
+        ipi: settings.ipi,
+        gameTarpit:
+          settings.gameTarpit === true
+            ? { seed: `${seed}:game` }
+            : typeof settings.gameTarpit === "object"
+              ? { seed: `${seed}:game`, ...settings.gameTarpit }
+              : false,
+        ...(maze ? { honeypotLinkHtml: maze.honeypotLinkHtml } : {}),
+        ...(settings.glyphMangle ? { glyphCipher: createGlyphCipher(`${seed}:glyph`) } : {}),
+      });
+    },
+    async getMazeNodes() {
+      const maze = await resolveMaze();
+      return maze?.nodes ?? [];
+    },
   };
 }
