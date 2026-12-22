@@ -22,7 +22,7 @@
  *   pnpm release patch --tag next      # NPM dist-tag, defaults to latest
  *   pnpm release patch --packages a,b  # restrict the release to some packages
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { promisify } from "node:util";
@@ -357,10 +357,22 @@ async function commitAndTag(plan, bump) {
   }
 }
 
-async function runInherit(command, args, options = {}) {
-  const { stdout } = await run(command, args, { cwd: ROOT, maxBuffer: 32 * 1024 * 1024, ...options });
+function runInherit(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: ROOT,
+      stdio: "inherit",
+      ...options,
+    });
 
-  if (stdout) {
-    process.stdout.write(stdout);
-  }
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+
+      reject(new Error(`Command failed with exit code ${code}: ${command} ${args.join(" ")}`));
+    });
+  });
 }
